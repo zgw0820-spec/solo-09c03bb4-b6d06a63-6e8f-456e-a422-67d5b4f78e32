@@ -1,0 +1,9 @@
+.git
+.gitignore
+certs/
+test-output/
+node_modules/
+npm-debug.log*
+*.log
+README.md
+REPORT.md

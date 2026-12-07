@@ -1,0 +1,96 @@
+# pkg-pull HTTP/2 demo stack.
+#
+#   docker compose up -d --build      # start origin + proxy
+#   ./scripts/demo.sh                 # curl the three scenarios (host)
+#   docker compose run --rm tester   # full assertion suite inside the network
+#   docker compose logs -f proxy origin
+#   docker compose down -v
+#
+# The origin service owns two Docker DNS aliases (repo-a.internal /
+# repo-b.internal) on the shared network and presents ONE certificate whose
+# SAN covers both — the exact connection-coalescing situation the proxy pool
+# validates (DNS address equality + cert SAN coverage).
+name: pkg-pull-demo
+
+services:
+  origin:
+    build: .
+    image: pkg-pull-demo-app:latest
+    command: ["node", "src/origin.js"]
+    environment:
+      CERT_DIR: /app/certs
+      ORIGIN_HOST: "0.0.0.0"
+      ORIGIN_PORT: "8443"
+      # Small advertised stream limit + latency so busy/queue behaviour shows.
+      ORIGIN_MAX_CONCURRENT_STREAMS: "2"
+      ORIGIN_DELAY_MS: "250"
+      HEALTH_URL: "https://127.0.0.1:8443/healthz"
+      CA_FILE: "/app/certs/ca.pem"
+    ports:
+      - "18443:8443" # optional direct inspection of the origin
+    networks:
+      pkgnet:
+        aliases:
+          - repo-a.internal
+          - repo-b.internal
+    healthcheck:
+      test: ["CMD", "node", "scripts/healthcheck.mjs"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 5s
+
+  proxy:
+    image: pkg-pull-demo-app:latest
+    build: .
+    command: ["node", "src/proxy.js"]
+    depends_on:
+      origin:
+        condition: service_healthy
+    environment:
+      CERT_DIR: /app/certs
+      PROXY_HOST: "0.0.0.0"
+      PROXY_PORT: "8080"
+      ORIGIN_PORT: "8443"
+      REPO_A_DOMAIN: repo-a.internal
+      REPO_B_DOMAIN: repo-b.internal
+      # Global cap: handshaking + established connections <= 2.
+      POOL_MAX_CONNECTIONS: "2"
+      # Each pooled connection effectively exposes 1 stream slot in this demo
+      # (pool min()s the origin SETTINGS limit with this config).
+      POOL_MAX_STREAMS_PER_CONN: "1"
+      POOL_REQUEST_TIMEOUT_MS: "20000"
+      HEALTH_URL: "https://127.0.0.1:8080/healthz"
+      CA_FILE: "/app/certs/ca.pem"
+    ports:
+      - "18080:8080" # host access: https://127.0.0.1:18080
+    networks:
+      pkgnet:
+    healthcheck:
+      test: ["CMD", "node", "scripts/healthcheck.mjs"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 5s
+
+  # One-shot automated test runner: `docker compose run --rm tester`.
+  tester:
+    image: pkg-pull-demo-app:latest
+    build: .
+    command: ["node", "scripts/selftest.mjs"]
+    profiles: ["test"]
+    depends_on:
+      proxy:
+        condition: service_healthy
+      origin:
+        condition: service_healthy
+    environment:
+      BASE_URL: "https://proxy:8080"
+      CA_FILE: "/app/certs/ca.pem"
+      EXPECT_BUSY_DELAY_MS: "250"
+    networks:
+      pkgnet:
+
+networks:
+  pkgnet:
+    driver: bridge

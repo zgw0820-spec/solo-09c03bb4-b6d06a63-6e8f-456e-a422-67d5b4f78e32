@@ -1,0 +1,25 @@
+{
+  "repo": "repo-a.internal",
+  "label": "alpha",
+  "generatedBy": "scripts/gen-fixtures.mjs",
+  "packages": [
+    {
+      "name": "alpha-core",
+      "version": "1.2.0",
+      "file": "alpha-core-1.2.0.tgz",
+      "sha256": "b4f245b7984f82d8e96b03e678a0e30e95dd2dfb0229e124c112dca10bff5c18"
+    },
+    {
+      "name": "alpha-fat",
+      "version": "1.2.0",
+      "file": "alpha-fat-1.2.0.tgz",
+      "sha256": "bdf99509f0289018b0aa13e40516f68d9de7e5ebba6039e706491ef9ee5ad1d8"
+    },
+    {
+      "name": "readme",
+      "version": "0",
+      "file": "readme.txt",
+      "sha256": "6fc8e231837b300f0a60a6c7aca279bbbf392bf77aeaa665f74a3cfcffe28a14"
+    }
+  ]
+}

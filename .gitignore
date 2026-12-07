@@ -1,0 +1,7 @@
+# Generated TLS material (created by scripts/gen-certs.sh or inside the image)
+/certs/
+# Local self-test output
+/test-output/
+node_modules/
+npm-debug.log*
+.DS_Store

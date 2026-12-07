@@ -1,0 +1,25 @@
+{
+  "name": "pkg-pull-http2-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Node.js HTTP/2 read-only origin-pull API for two internal package repos, with a local HTTPS/HTTP2 origin and a bounded connection-coalescing pool (DNS + TLS-SAN gating, 421 dedicated-SNI retry).",
+  "scripts": {
+    "certs": "bash scripts/gen-certs.sh",
+    "fixtures": "node scripts/gen-fixtures.mjs",
+    "origin": "node src/origin.js",
+    "proxy": "node src/proxy.js",
+    "healthcheck": "node scripts/healthcheck.mjs",
+    "selftest": "node scripts/selftest.mjs",
+    "demo": "bash scripts/demo.sh",
+    "local": "bash scripts/run-local-selftest.sh",
+    "compose:up": "docker compose up -d --build",
+    "compose:logs": "docker compose logs -f",
+    "compose:test": "docker compose run --rm tester",
+    "compose:down": "docker compose down -v"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {}
+}

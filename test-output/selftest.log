@@ -1,0 +1,85 @@
+[selftest] connected to https://127.0.0.1:8080
+
+=== 0. Pure eligibility helpers (DNS normalization + TLS SAN matching) ===
+  ✓ hostname exact match
+  ✓ wildcard matches sibling
+  ✓ wildcard rejects unrelated suffix
+  ✓ cert SAN covers repo-b when both domains present
+  ✓ cert SAN does not cover absent domain
+  ✓ IPv4-mapped IPv6 normalizes to IPv4
+  ✓ remote address matches resolved addresses
+  ✓ remote address mismatch detected
+
+=== 1. Health and API index ===
+  ✓ GET /healthz 200
+  ✓ health reports pool policy cap=2
+  ✓ API index lists endpoints
+
+=== 2. Cross-domain reuse (DNS + cert SAN gates, same connection id) ===
+  ✓ repo-a pull returns 200
+  ✓ repo-a first pull performs 1 handshake
+  ✓ repo-a reports a connection id (C1)
+  ✓ repo-a fetchMs is a non-negative number
+  ✓ repo-a body sha256 matches fixture
+  ✓ repo-b cross-domain pull returns 200
+  ✓ repo-b reuses the SAME connection id as repo-a
+  ✓ cross-domain reuse performs 0 new handshakes
+  ✓ cross-domain request was a single attempt
+  ✓ repo-b body sha256 matches fixture
+  ✓ pool shows exactly one live connection
+  ✓ C1 is ready with remoteAddress
+  ✓ C1 validated cert SAN covers repo-a
+  ✓ C1 validated cert SAN covers repo-b (cross-domain gate)
+  ✓ C1 socket TLS was authorized
+  ✓ pool resolution view resolves repo-a to C1 remote address
+  ✓ pool resolution view resolves repo-b to C1 remote address
+  ✓ pool stats count one cross-domain reuse
+
+=== 3. Connection busy: 4 concurrent pulls, stream cap 1/conn, global cap 2 ===
+  ✓ all 4 concurrent pulls succeed
+  ✓ burst uses at most 2 connection ids (cap)
+  ✓ burst actually opens 2 connections under load
+  ✓ total handshakes across the 4 requests == 2 (connecting+established cap)
+  ✓ exactly two requests each pay one handshake
+  ✓ pool sampler never observed more than 2 live connections
+  ✓ queued/busy requests observe fetch time >= injected delay (250ms)
+  ✓ burst wall time reflects serialized stream slots (>= ~1.5x delay)
+  ✓ all burst bodies match the fixture checksum
+  ✓ pool ends with 2 ready connections each capacity 1
+  ✓ all stream slots released after burst (activeStreams=0)
+
+=== 4. 421 on cross-domain reuse -> dedicated SNI retry once + avoidance ===
+  ✓ setup: repo-a pull on C1 with 1 handshake
+  ✓ 421 scenario: proxy still returns 200 after internal retry
+  ✓ 421 scenario: exactly 2 attempts
+  ✓ 421 scenario: origin status trace is [421, 200]
+  ✓ 421 scenario: two distinct connections used
+  ✓ 421 scenario: final response served by the new dedicated connection
+  ✓ 421 scenario: this pull performs exactly 1 handshake (the dedicated retry)
+  ✓ 421 scenario: retried body is the real repo-b file
+  ✓ 421 trace explains avoidance + dedicated SNI retry
+  ✓ original connection C1 still alive
+  ✓ C1 now avoids repo-b.internal
+  ✓ C1 still has SNI repo-a.internal (other domain unaffected)
+  ✓ dedicated C2 uses SNI repo-b.internal
+  ✓ C2 cert also covers both domains
+  ✓ pool stats recorded one avoid mark and one dedicated retry
+  ✓ subsequent repo-b pull uses dedicated C2 (no 421, no new handshake)
+  ✓ repo-a still served by original C1 (avoid is per-domain)
+  ✓ after 421 flow pool holds exactly 2 connections (cap)
+
+=== 5. Raw streaming response carries the required metadata headers ===
+  ✓ raw pull status 200
+  ✓ raw body byte-identical to fixture
+  ✓ header x-proxy-conn-id present
+  ✓ header x-proxy-handshakes = 1 on first pull
+  ✓ header x-proxy-fetch-ms is numeric
+  ✓ header x-proxy-conn-ids lists used connections
+
+=== 6. Error handling and input validation ===
+  ✓ unknown repo -> 404
+  ✓ path traversal file name rejected (400)
+  ✓ missing package -> origin 404 propagated
+  ✓ reset endpoint returns fresh empty pool
+
+[selftest] RESULT: 68 passed, 0 failed

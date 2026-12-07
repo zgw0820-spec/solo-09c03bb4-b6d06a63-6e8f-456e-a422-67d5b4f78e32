@@ -1,0 +1,11 @@
+[fixtures] generated:
+  data/repo-a/alpha-core-1.2.0.tgz  304 bytes
+  data/repo-a/alpha-fat-1.2.0.tgz  131372 bytes
+  data/repo-a/checksums.txt  330 bytes
+  data/repo-a/manifest.json  661 bytes
+  data/repo-a/readme.txt  233 bytes
+  data/repo-b/beta-pkg-2.3.1.tgz  250 bytes
+  data/repo-b/checksums.txt  329 bytes
+  data/repo-b/lib-vector-0.9.0.tgz  236 bytes
+  data/repo-b/manifest.json  658 bytes
+  data/repo-b/readme.txt  244 bytes

@@ -1,0 +1,25 @@
+{
+  "repo": "repo-b.internal",
+  "label": "beta",
+  "generatedBy": "scripts/gen-fixtures.mjs",
+  "packages": [
+    {
+      "name": "beta-pkg",
+      "version": "2.3.1",
+      "file": "beta-pkg-2.3.1.tgz",
+      "sha256": "34138ccca7d417f12f1076ec881649c95f017f4748a73c319f8e9a3c1625255b"
+    },
+    {
+      "name": "lib-vector",
+      "version": "0.9.0",
+      "file": "lib-vector-0.9.0.tgz",
+      "sha256": "b68f6b56c09c3727b48fc33cfb24c5ab599fd50ab2152a61aff135695cd1ab06"
+    },
+    {
+      "name": "readme",
+      "version": "0",
+      "file": "readme.txt",
+      "sha256": "12491c5e3262bc22617126f3efde923ddc45e1e7b99e85bcef29d33ed6f18ce9"
+    }
+  ]
+}
