@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Node.js HTTP/2 read-only origin-pull API for two internal package repos, with a local HTTPS/HTTP2 origin and a bounded connection-coalescing pool (DNS + TLS-SAN gating, 421 dedicated-SNI retry).",
+  "description": "Node.js HTTP/2 read-only origin-pull API for two internal package repos, with a local HTTPS/HTTP2 origin and a bounded connection-coalescing pool (DNS + TLS-SAN gating, 421 dedicated-SNI retry), plus a batch pull API that returns a verified streaming tar with a tail manifest and cancel/cleanup semantics.",
   "scripts": {
     "certs": "bash scripts/gen-certs.sh",
     "fixtures": "node scripts/gen-fixtures.mjs",
@@ -11,11 +11,16 @@
     "proxy": "node src/proxy.js",
     "healthcheck": "node scripts/healthcheck.mjs",
     "selftest": "node scripts/selftest.mjs",
+    "batch:selftest": "node scripts/batch-selftest.mjs",
+    "batch:cancel": "node scripts/batch-cancel.mjs",
+    "batch:verify": "node scripts/batch-verify.mjs",
+    "batch:demo": "bash scripts/batch-demo.sh",
     "demo": "bash scripts/demo.sh",
     "local": "bash scripts/run-local-selftest.sh",
     "compose:up": "docker compose up -d --build",
     "compose:logs": "docker compose logs -f",
     "compose:test": "docker compose run --rm tester",
+    "compose:batch-test": "docker compose run --rm batch-tester",
     "compose:down": "docker compose down -v"
   },
   "engines": {

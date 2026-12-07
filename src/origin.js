@@ -14,6 +14,7 @@ import http2 from 'node:http2';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { Transform } from 'node:stream';
 import { config, REPO_LIST } from './config.js';
 
 const certPath = path.join(config.certDir, 'server.crt');
@@ -41,6 +42,8 @@ const startedAt = Date.now();
 function log(line) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), component: 'origin', ...line }));
 }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function sendJson(res, status, obj, extra = {}) {
   const body = JSON.stringify(obj);
@@ -96,6 +99,17 @@ async function handle(req, res) {
     path: pathname, status, ms: Date.now() - t0, ...extra,
   });
 
+  // Evidence for client/proxy cancellations and injected truncations: a
+  // response that closes before it ended normally is an aborted transfer.
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      log({
+        evt: 'request-aborted', conn: originConnId, sni, authority: host, method,
+        path: pathname, status: res.statusCode || null, ms: Date.now() - t0,
+      });
+    }
+  });
+
   if (method !== 'GET' && method !== 'HEAD') {
     sendJson(res, 405, { error: 'method_not_allowed', allow: ['GET', 'HEAD'] }, { 'x-origin-conn': originConnId });
     done(405);
@@ -148,8 +162,18 @@ async function handle(req, res) {
     return;
   }
 
-  // Deterministic fault injection for the 421 scenario.
-  const force421 = req.headers['x-test-misdirect'] === '1' || url.searchParams.get('fault') === '421';
+  // Deterministic fault injection. `fault=421` (or x-test-misdirect) drives
+  // the proxy retry demo; the batch API additionally uses:
+  //   truncate -> advertise full length/hash but cut the body and reset
+  //   corrupt  -> flip one byte in transit while advertising the true hash
+  //   badsha   -> serve intact bytes but advertise a wrong x-origin-sha256
+  //   slow     -> delay response headers (x-test-delay-ms / delayMs overrides)
+  const faultParam = String(url.searchParams.get('fault') || '').toLowerCase();
+  const faultHeader = String(req.headers['x-test-fault'] || '').toLowerCase();
+  const EXTRA_FAULTS = ['truncate', 'corrupt', 'badsha', 'slow'];
+  const faultMode = EXTRA_FAULTS.includes(faultParam) ? faultParam
+    : EXTRA_FAULTS.includes(faultHeader) ? faultHeader : null;
+  const force421 = faultParam === '421' || req.headers['x-test-misdirect'] === '1';
   if (force421) {
     sendJson(res, 421, {
       error: 'misdirected_request',
@@ -206,38 +230,93 @@ async function handle(req, res) {
 
   // Simulated origin processing latency (makes stream-slot queueing visible).
   if (config.originDelayMs > 0) {
-    await new Promise((r) => setTimeout(r, config.originDelayMs));
+    await sleep(config.originDelayMs);
+  }
+
+  // Optional extra latency for the batch cancel trial (capped at 30s).
+  const delayRaw = Number(
+    req.headers['x-test-delay-ms'] ?? url.searchParams.get('delayMs') ?? (faultMode === 'slow' ? 8000 : 0),
+  );
+  const testDelayMs = Number.isFinite(delayRaw) ? Math.min(30000, Math.max(0, delayRaw)) : 0;
+  if (testDelayMs > 0) {
+    log({ evt: 'fault-slow', conn: originConnId, file: name, delayMs: testDelayMs });
+    await sleep(testDelayMs);
+  }
+
+  // The client (proxy batch cancel) may have reset the stream while we were
+  // simulating latency; do not touch a destroyed response.
+  if (res.destroyed) {
+    log({ evt: 'request-aborted-before-head', conn: originConnId, file: name, ms: Date.now() - t0 });
+    return;
   }
 
   const hash = createHash('sha256');
   const mime = MIME[path.extname(name).toLowerCase()] || 'application/octet-stream';
-  res.writeHead(200, {
+  const trueSha = sha256OfFile(filePath) || '';
+  const advertisedSha = faultMode === 'badsha' ? '0'.repeat(64) : trueSha;
+  const headHeaders = {
     'content-type': mime,
     'content-length': stat.size,
     'x-origin-repo': repo.id,
     'x-origin-conn': originConnId,
-    'x-origin-sha256': sha256OfFile?.(filePath) || '', // computed lazily? see below
-  });
+    'x-origin-sha256': advertisedSha,
+  };
+  if (faultMode) headHeaders['x-test-fault'] = faultMode;
+  res.writeHead(200, headHeaders);
   if (method === 'HEAD') {
     res.end();
     done(200, { file: name, bytes: stat.size });
     return;
   }
 
+  // Fault fixture: truncated transfer — headers still advertise the full
+  // length and the true SHA-256; only the first 40% of bytes are sent and the
+  // stream is reset, so the proxy must report an interruption/length failure.
+  if (faultMode === 'truncate') {
+    const cut = Math.max(1, Math.floor(stat.size * 0.4));
+    const cutStream = fs.createReadStream(filePath, { start: 0, end: cut - 1 });
+    let sent = 0;
+    cutStream.on('data', (chunk) => { sent += chunk.length; });
+    cutStream.on('error', (err) => {
+      log({ evt: 'file-stream-error', file: name, fault: 'truncate', error: err?.message || String(err) });
+      try { res.destroy(err); } catch { /* noop */ }
+    });
+    cutStream.on('end', () => {
+      done(200, { file: name, bytes: sent, fault: 'truncate', advertisedBytes: stat.size });
+      try { res.destroy(new Error(`injected truncation after ${sent}/${stat.size} bytes`)); } catch { /* noop */ }
+    });
+    cutStream.pipe(res);
+    return;
+  }
+
   const stream = fs.createReadStream(filePath);
   let bytes = 0;
-  stream.on('data', (chunk) => {
-    bytes += chunk.length;
-    hash.update(chunk);
+  let corrupted = false;
+  // Pass-through transform that hashes the ORIGINAL bytes and, for the
+  // `corrupt` fixture, flips one byte of the first chunk after hashing.
+  const accounting = new Transform({
+    transform(chunk, _encoding, cb) {
+      bytes += chunk.length;
+      hash.update(chunk);
+      if (faultMode === 'corrupt' && !corrupted && chunk.length > 0) {
+        chunk[0] = chunk[0] ^ 0xff;
+        corrupted = true;
+      }
+      cb(null, chunk);
+    },
   });
   stream.on('error', (err) => {
     log({ evt: 'file-stream-error', file: name, error: err?.message || String(err) });
     try { res.destroy(err); } catch { /* noop */ }
   });
-  res.on('finish', () => {
-    done(200, { file: name, bytes, sha256: hash.digest('hex') });
+  accounting.on('error', (err) => {
+    log({ evt: 'accounting-error', file: name, error: err?.message || String(err) });
+    try { res.destroy(err); } catch { /* noop */ }
   });
-  stream.pipe(res);
+  res.on('finish', () => {
+    done(200, { file: name, bytes, sha256: hash.digest('hex'), fault: faultMode || null, corrupted });
+  });
+  stream.pipe(accounting).pipe(res);
 }
 
 // Synchronous checksum only used for the optional header (files are tiny).

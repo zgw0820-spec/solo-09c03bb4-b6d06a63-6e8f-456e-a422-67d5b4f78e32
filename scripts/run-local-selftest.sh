@@ -40,6 +40,9 @@ ORIGIN_MAX_CONCURRENT_STREAMS=2 ORIGIN_DELAY_MS="$DELAY" \
 ORIGIN_PID=$!
 
 echo "[local] starting proxy on 127.0.0.1:$PROXY_PORT (host-map DNS seam)"
+export BATCH_STAGING_DIR="$OUT/batch-staging"
+rm -rf "$BATCH_STAGING_DIR"
+mkdir -p "$BATCH_STAGING_DIR"
 CERT_DIR="$ROOT/certs" \
 PROXY_HOST=127.0.0.1 PROXY_PORT="$PROXY_PORT" \
 ORIGIN_PORT="$ORIGIN_PORT" \
@@ -47,6 +50,7 @@ REPO_A_DOMAIN=repo-a.internal REPO_B_DOMAIN=repo-b.internal \
 PROXY_HOST_MAP='repo-a.internal=127.0.0.1,repo-b.internal=127.0.0.1' \
 POOL_MAX_CONNECTIONS=2 POOL_MAX_STREAMS_PER_CONN=1 \
 POOL_REQUEST_TIMEOUT_MS=20000 \
+BATCH_STAGING_DIR="$BATCH_STAGING_DIR" \
   node "$ROOT/src/proxy.js" > "$OUT/proxy.log" 2>&1 &
 PROXY_PID=$!
 
@@ -82,7 +86,7 @@ echo "[local] stack is healthy"
 
 echo
 echo "################################################################"
-echo "# RUN 1/2: scripts/selftest.mjs"
+echo "# RUN 1/4: scripts/selftest.mjs"
 echo "################################################################"
 set +e
 BASE_URL="https://127.0.0.1:$PROXY_PORT" CA_FILE="$ROOT/certs/ca.pem" EXPECT_BUSY_DELAY_MS="$DELAY" \
@@ -91,17 +95,35 @@ ST_RC="${PIPESTATUS[0]}"
 
 echo
 echo "################################################################"
-echo "# RUN 2/2: scripts/demo.sh"
+echo "# RUN 2/4: scripts/demo.sh"
 echo "################################################################"
 BASE_URL="https://127.0.0.1:$PROXY_PORT" CA_FILE="$ROOT/certs/ca.pem" \
   bash "$ROOT/scripts/demo.sh" 2>&1 | tee "$OUT/demo.log"
 DEMO_RC="${PIPESTATUS[0]}"
+
+echo
+echo "################################################################"
+echo "# RUN 3/4: scripts/batch-selftest.mjs (batch tar API assertions)"
+echo "################################################################"
+BASE_URL="https://127.0.0.1:$PROXY_PORT" CA_FILE="$ROOT/certs/ca.pem" \
+BATCH_STAGING_DIR="$BATCH_STAGING_DIR" \
+  node "$ROOT/scripts/batch-selftest.mjs" 2>&1 | tee "$OUT/batch-selftest.log"
+BATCH_RC="${PIPESTATUS[0]}"
+
+echo
+echo "################################################################"
+echo "# RUN 4/4: scripts/batch-demo.sh (curl tar + unpack verify + cancel)"
+echo "################################################################"
+BASE_URL="https://127.0.0.1:$PROXY_PORT" CA_FILE="$ROOT/certs/ca.pem" \
+BATCH_STAGING_DIR="$BATCH_STAGING_DIR" \
+  bash "$ROOT/scripts/batch-demo.sh" 2>&1 | tee "$OUT/batch-demo.log"
+BATCH_DEMO_RC="${PIPESTATUS[0]}"
 set -e
 
 echo
-echo "[local] selftest rc=$ST_RC, demo rc=$DEMO_RC"
-echo "[local] logs: $OUT/selftest.log $OUT/demo.log $OUT/proxy.log $OUT/origin.log"
-if [[ "$ST_RC" -ne 0 || "$DEMO_RC" -ne 0 ]]; then
+echo "[local] selftest rc=$ST_RC, demo rc=$DEMO_RC, batch-selftest rc=$BATCH_RC, batch-demo rc=$BATCH_DEMO_RC"
+echo "[local] logs: $OUT/selftest.log $OUT/demo.log $OUT/batch-selftest.log $OUT/batch-demo.log $OUT/proxy.log $OUT/origin.log"
+if [[ "$ST_RC" -ne 0 || "$DEMO_RC" -ne 0 || "$BATCH_RC" -ne 0 || "$BATCH_DEMO_RC" -ne 0 ]]; then
   echo "[local] SELF-TEST FAILED"
   exit 1
 fi

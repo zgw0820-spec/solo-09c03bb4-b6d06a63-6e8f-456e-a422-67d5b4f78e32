@@ -1,0 +1,13 @@
+{
+  "description": "Canonical 8-item batch for POST /api/v1/batch-pull. Five items must pass length+SHA-256 verification and land in repo-a/ or repo-b/ subdirectories (the two readme.txt files share a basename); the last three exercise missing file, truncated origin stream and corrupted bytes. Per-item fault/delay fields are demo/test seams supported by the local origin.",
+  "items": [
+    { "repo": "a", "file": "readme.txt" },
+    { "repo": "b", "file": "readme.txt" },
+    { "repo": "a", "file": "alpha-core-1.2.0.tgz" },
+    { "repo": "b", "file": "beta-pkg-2.3.1.tgz" },
+    { "repo": "a", "file": "alpha-fat-1.2.0.tgz" },
+    { "repo": "a", "file": "missing-package-9.9.9.tgz" },
+    { "repo": "b", "file": "lib-vector-0.9.0.tgz", "fault": "truncate" },
+    { "repo": "a", "file": "alpha-core-1.2.0.tgz", "fault": "corrupt" }
+  ]
+}

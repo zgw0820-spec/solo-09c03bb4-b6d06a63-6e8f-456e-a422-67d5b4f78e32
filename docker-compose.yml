@@ -60,6 +60,10 @@ services:
       # (pool min()s the origin SETTINGS limit with this config).
       POOL_MAX_STREAMS_PER_CONN: "1"
       POOL_REQUEST_TIMEOUT_MS: "20000"
+      # Batch tar API spools verified items to per-batch subdirs here and
+      # removes them on completion/cancellation.
+      BATCH_STAGING_DIR: "/tmp/pkg-pull-batch"
+      BATCH_CONCURRENCY: "4"
       HEALTH_URL: "https://127.0.0.1:8080/healthz"
       CA_FILE: "/app/certs/ca.pem"
     ports:
@@ -88,6 +92,25 @@ services:
       BASE_URL: "https://proxy:8080"
       CA_FILE: "/app/certs/ca.pem"
       EXPECT_BUSY_DELAY_MS: "250"
+    networks:
+      pkgnet:
+
+  # Batch API assertions (tar layout, verification, failures, cancel cleanup):
+  # `docker compose run --rm batch-tester`.
+  batch-tester:
+    image: pkg-pull-demo-app:latest
+    build: .
+    command: ["node", "scripts/batch-selftest.mjs"]
+    profiles: ["test"]
+    depends_on:
+      proxy:
+        condition: service_healthy
+      origin:
+        condition: service_healthy
+    environment:
+      BASE_URL: "https://proxy:8080"
+      CA_FILE: "/app/certs/ca.pem"
+      CANCEL_AFTER_MS: "1500"
     networks:
       pkgnet:
 

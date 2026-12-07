@@ -31,6 +31,15 @@ export class PoolTimeoutError extends Error {
   }
 }
 
+/** Thrown when an acquire() wait is aborted by the caller's AbortSignal. */
+export class PoolAbortError extends Error {
+  constructor(message = 'pool acquire aborted') {
+    super(message);
+    this.name = 'AbortError';
+    this.code = 'POOL_ACQUIRE_ABORTED';
+  }
+}
+
 function publicEntry(e) {
   return {
     id: e.id,
@@ -139,16 +148,40 @@ export class ConnectionPool {
     }
   }
 
-  _waitTick(timeoutMs) {
+  _waitTick(timeoutMs, signal) {
     return new Promise((resolve, reject) => {
+      let settled = false;
       const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
         this.waiters.delete(wake);
+        cleanup();
         reject(new PoolTimeoutError(`pool condition not met within ${timeoutMs}ms`));
       }, Math.max(1, timeoutMs));
       const wake = () => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        cleanup();
         resolve();
       };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        this.waiters.delete(wake);
+        cleanup();
+        reject(new PoolAbortError());
+      };
+      function cleanup() {
+        clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      }
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       this.waiters.add(wake);
     });
   }
@@ -323,12 +356,15 @@ export class ConnectionPool {
    * @param {boolean} [req.dedicated] force a fresh connection with SNI=host
    *        (used for the one-shot 421 retry)
    * @param {number} [req.timeoutMs]
+   * @param {AbortSignal} [req.signal] abortable wait (batch client cancel)
    * @returns {Promise<{entry:object, handshakes:number, release:Function,
    *          reused?:boolean, dedicated?:boolean, addresses:Array}>}
    *          `release()` must be called when the origin stream is done.
    */
-  async acquire({ host, port, dedicated = false, timeoutMs = config.requestTimeoutMs }) {
+  async acquire({ host, port, dedicated = false, timeoutMs = config.requestTimeoutMs, signal = null } = {}) {
+    if (signal?.aborted) throw new PoolAbortError();
     const addresses = await resolveAddresses(host);
+    if (signal?.aborted) throw new PoolAbortError();
     const deadline = Date.now() + timeoutMs;
 
     if (dedicated) {
@@ -339,7 +375,7 @@ export class ConnectionPool {
           this.stats.timeouts += 1;
           throw new PoolTimeoutError(`capacity ${this.maxConnections} reached while opening dedicated connection for ${host}`);
         }
-        await this._waitTick(remaining);
+        await this._waitTick(remaining, signal);
       }
       const entry = this._open(host, port, host); // SNI = target domain
       const release = this._reserve(entry);
@@ -367,7 +403,7 @@ export class ConnectionPool {
         this.stats.timeouts += 1;
         throw new PoolTimeoutError(`no free stream slot / eligible connection for ${host}`);
       }
-      await this._waitTick(remaining);
+      await this._waitTick(remaining, signal);
     }
   }
 

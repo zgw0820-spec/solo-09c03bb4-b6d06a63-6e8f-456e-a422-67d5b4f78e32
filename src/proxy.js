@@ -8,6 +8,9 @@
 //                                              x-proxy-* metadata headers
 //   GET  /api/v1/pull/:repo/:file?format=json JSON envelope (base64 body +
 //                                              conn ids / handshakes / timing)
+//   POST /api/v1/batch-pull                    1..8 items -> streaming verified
+//                                              tar with tail manifest (src/batch.js)
+//   GET  /api/v1/batch/jobs                    recent batch job records
 //   GET  /pull/:repo/:file                    alias without /api/v1
 //
 // The proxy itself only issues GETs to the HTTPS/HTTP2 origin (read-only).
@@ -16,24 +19,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { config, safeFileName } from './config.js';
-import { ConnectionPool, PoolTimeoutError } from './pool.js';
+import { pool, originAttempt, caPath } from './origin-client.js';
+import { handleBatchPull, listBatchJobs } from './batch.js';
 
 const certPath = path.join(config.certDir, 'server.crt');
 const keyPath = path.join(config.certDir, 'server.key');
-const caPath = path.join(config.certDir, 'ca.pem');
 
 if (!fs.existsSync(certPath) || !fs.existsSync(keyPath)) {
   console.error(`[proxy] missing TLS material: ${certPath} / ${keyPath}`);
   console.error('[proxy] run `npm run certs` (or scripts/gen-certs.sh) first.');
   process.exit(1);
 }
-
-const ca = fs.existsSync(caPath) ? fs.readFileSync(caPath) : undefined;
-if (!ca) {
-  console.warn(`[proxy] ${caPath} not found; origin TLS verification disabled (dev only).`);
-}
-
-const pool = new ConnectionPool({ ca });
 
 function log(line) {
   console.log(JSON.stringify({ ts: new Date().toISOString(), component: 'proxy', ...line }));
@@ -73,66 +69,6 @@ function collectStream(stream, maxBytes = 8 * 1024 * 1024) {
   });
 }
 
-class UpstreamAttemptError extends Error {
-  constructor(code, status, message) {
-    super(message);
-    this.name = 'UpstreamAttemptError';
-    this.code = code;
-    this.status = status;
-  }
-}
-
-/**
- * One origin attempt: acquire a pool lease (slot reserved), wait for the
- * session to be ready, send the GET with the proper :authority, and resolve
- * with the response headers + the raw client stream.
- */
-async function attemptOrigin({ repo, file, fault, attempt, meta }) {
-  const lease = await pool.acquire({
-    host: repo.domain,
-    port: config.originPort,
-    dedicated: attempt === 2, // the 421 retry gets a fresh SNI=target connection
-  });
-  meta.handshakes += lease.handshakes || 0;
-  const entry = lease.entry;
-  meta.connIds.push(entry.id);
-
-  try {
-    await entry.readyPromise;
-  } catch (err) {
-    lease.release();
-    throw new UpstreamAttemptError('origin_handshake_failed', 502, err.message || String(err));
-  }
-
-  const headers = {
-    ':method': 'GET',
-    ':path': `/files/${encodeURIComponent(file)}`,
-    ':authority': `${repo.domain}:${config.originPort}`,
-    'user-agent': 'pkg-pull-proxy/1.0 (node-http2; read-only)',
-    accept: '*/*',
-  };
-  if (fault) headers['x-test-misdirect'] = '1';
-
-  let originReq;
-  try {
-    originReq = entry.session.request(headers);
-    originReq.end();
-  } catch (err) {
-    lease.release();
-    throw new UpstreamAttemptError('origin_request_failed', 502, err.message || String(err));
-  }
-  // Slot is released when the origin stream fully closes (idempotent).
-  originReq.on('close', lease.release);
-
-  const respHeaders = await new Promise((resolve, reject) => {
-    originReq.once('response', (h) => resolve(h));
-    originReq.once('error', (err) => reject(new UpstreamAttemptError('origin_stream_error', 502, err.message || String(err))));
-  });
-
-  const status = Number(respHeaders[':status'] || 0);
-  return { originReq, status, respHeaders, entry };
-}
-
 async function handlePull(req, res, repoKey, rawFile, url) {
   const repo = config.repos[repoKey];
   if (!repo) {
@@ -160,8 +96,8 @@ async function handlePull(req, res, repoKey, rawFile, url) {
       // The 421 fault fixture applies to the initial (cross-domain reused)
       // attempt only; the dedicated SNI retry must be a normal request so it
       // can succeed and demonstrate the recovery path.
-      outcome = await attemptOrigin({
-        repo, file, fault: fault && attempt === 1, attempt, meta,
+      outcome = await originAttempt({
+        repo, file, misdirect: fault && attempt === 1, attempt, meta,
       });
     } catch (err) {
       const fetchMs = Math.round(performance.now() - startedAt);
@@ -337,6 +273,17 @@ async function handleRequest(req, res) {
     return sendJson(res, 200, { ok: true, reset: true, pool: snapshot });
   }
 
+  // Batch fetch -> streaming verified tar with a tail manifest.
+  if (method === 'POST' && (pathname === '/api/v1/batch-pull'
+    || pathname === '/api/v1/pull-batch'
+    || pathname === '/api/v1/batch')) {
+    return handleBatchPull(req, res);
+  }
+
+  if (method === 'GET' && pathname === '/api/v1/batch/jobs') {
+    return sendJson(res, 200, { ok: true, jobs: listBatchJobs() });
+  }
+
   const pullMatch = method === 'GET'
     && pathname.match(/^\/(?:api\/v1\/)?pull\/([^/]+)\/([^/]+)\/?$/);
   if (pullMatch) {
@@ -362,6 +309,8 @@ async function handleRequest(req, res) {
         'GET /api/v1/pull/<repo:a|b>/<file>            (raw bytes + x-proxy-* headers)',
         'GET /api/v1/pull/<repo>/<file>?format=json    (JSON metadata + base64 body)',
         'GET /api/v1/pull/<repo>/<file>?fault=421       (inject origin 421 for retry demo)',
+        'POST /api/v1/batch-pull                        (1..8 items -> streaming verified tar + tail manifest)',
+        'GET /api/v1/batch/jobs                         (recent batch records / cancel proof)',
       ],
       repos: Object.values(config.repos).map((r) => ({ id: r.id, domain: r.domain })),
     });

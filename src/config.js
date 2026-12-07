@@ -2,6 +2,7 @@
 // Zero runtime dependencies — only Node.js built-ins.
 import path from 'node:path';
 import dns from 'node:dns';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -42,6 +43,13 @@ export const config = {
   maxConnections: num('POOL_MAX_CONNECTIONS', 2),
   maxStreamsPerConn: num('POOL_MAX_STREAMS_PER_CONN', 4),
   requestTimeoutMs: num('POOL_REQUEST_TIMEOUT_MS', 15000),
+
+  // Batch pull API (POST /api/v1/batch-pull).
+  batchMaxItems: num('BATCH_MAX_ITEMS', 8),
+  batchConcurrency: num('BATCH_CONCURRENCY', 4),
+  // Per-batch staging root for spooling verified-before-tar files to disk so
+  // proxy memory stays chunk-sized regardless of file size.
+  batchStagingDir: process.env.BATCH_STAGING_DIR || path.join(os.tmpdir(), 'pkg-pull-batch'),
 
   // Test seam: static host -> IP overrides for environments without the
   // Docker DNS aliases (e.g. this build sandbox). In Compose this is unset,

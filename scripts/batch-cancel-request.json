@@ -1,0 +1,7 @@
+{
+  "description": "Cancel-trial batch for scripts/batch-cancel.mjs. The slow item keeps the batch open on the origin side (fault=slow adds a 6s response delay); the prober cancels the HTTP/2 stream shortly after response headers arrive, then checks GET /api/v1/batch/jobs for cancelled=true and stagingCleaned=true.",
+  "items": [
+    { "repo": "a", "file": "readme.txt" },
+    { "repo": "a", "file": "alpha-fat-1.2.0.tgz", "fault": "slow", "delayMs": 6000 }
+  ]
+}
